@@ -44,12 +44,14 @@ PPS-tienda-prueba/
 │       ├── styles.css       # tema neón/synthwave
 │       ├── components/      # cabecera + menú hamburguesa
 │       └── views/           # una vista por "página"
-├── .github/
-│   └── workflows/
-│       └── deploy-frontend.yml   # CI/CD: publica el frontend en GitHub Pages
-├── docs/
-│   └── estudio-comparativo-costes.md  # comparativa Render / AWS / Azure / GCP
+├── tests/
+│   ├── functional/          # E2E web con Playwright + pytest
+│   │   └── test_web_e2e.py
+│   └── stress/              # Estrés y comprobaciones anti-DDoS
+│       └── stress_test.py
 ├── requirements.txt
+├── requirements-dev.txt     # dependencias de test (pytest, playwright, requests)
+├── pytest.ini
 ├── smoke_test.py            # 62 comprobaciones de la API
 └── README.md
 ```
@@ -94,76 +96,6 @@ por defecto `http://127.0.0.1:8000`).
 | `client` | `client1234` | `client` | Comprar: catálogo, carrito y **solo sus** pedidos |
 
 Las cuentas nuevas se registran con rol `client`.
-
-## Despliegue
-
-La aplicación está desplegada en producción con los dos componentes separados:
-
-| Componente | Plataforma | URL |
-| ---------- | ---------- | --- |
-| **Frontend** | GitHub Pages | <https://pabloostenero.github.io/pps-autenticacion/> |
-| **Backend (API)** | Render | <https://pps-autenticacion.onrender.com> |
-
-- Swagger: <https://pps-autenticacion.onrender.com/docs>
-- Estado: <https://pps-autenticacion.onrender.com/salud>
-- Repositorio: <https://github.com/PabloOstenero/pps-autenticacion>
-
-### Backend en Render
-
-Servicio **Web Service** (Python 3) apuntando a la raíz del repositorio:
-
-| Ajuste | Valor |
-| ------ | ----- |
-| Root Directory | *(raíz del repo)* |
-| Build Command | `pip install -r requirements.txt` |
-| Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| Health Check Path | `/salud` |
-
-Variables de entorno:
-
-| Variable | Valor |
-| -------- | ----- |
-| `SECRET_KEY` | Clave aleatoria de 64 caracteres hex: `python -c "import secrets; print(secrets.token_hex(32))"` |
-| `CORS_ORIGINS` | `https://pabloostenero.github.io,http://localhost:5173` |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` |
-| `REFRESH_TOKEN_EXPIRE_DAYS` | `7` |
-| `PYTHON_VERSION` | `3.13.0` |
-
-> `SECRET_KEY` debe ser fija: si no se define, el backend genera una aleatoria en
-> cada arranque y todas las sesiones se invalidan. Los datos se guardan en memoria,
-> así que se reinician cuando el servicio se duerme (plan free) o se redepliega.
-
-### Frontend en GitHub Pages
-
-El despliegue es automático con GitHub Actions:
-
-- Workflow: `.github/workflows/deploy-frontend.yml`
-- Se ejecuta en cada push a `main` o manualmente desde **Actions → Run workflow**.
-- Instala dependencias con `npm ci`, compila con `npm run build` y publica `frontend/dist`.
-- `VITE_API_URL` se inyecta en el build: `https://pps-autenticacion.onrender.com`.
-- En `frontend/vite.config.js`, `base: "/pps-autenticacion/"` para que los assets se
-  sirvan bajo el subdirectorio del repositorio.
-- El router usa **hash history** (`/#/tienda`), de modo que recargar una ruta funciona
-  en GitHub Pages sin necesidad de rewrites en el servidor.
-- Origen de Pages: **Settings → Pages → Build and deployment → GitHub Actions**.
-
-### CORS
-
-El frontend y el backend están en dominios distintos, así que el backend debe
-permitir el origen del frontend:
-
-```
-CORS_ORIGINS=https://pabloostenero.github.io,http://localhost:5173
-```
-
-Es solo el origen (esquema + dominio), sin la ruta del repo ni barra final.
-
-### Probar el despliegue
-
-1. Abre <https://pabloostenero.github.io/pps-autenticacion/> → redirige a `/#/tienda`.
-2. Inicia sesión con `owner` / `owner1234`.
-3. Recarga la página en una ruta y comprueba que no da 404.
-4. Comprueba la API en <https://pps-autenticacion.onrender.com/salud> y `/docs`.
 
 ## Autenticación: JWT con **access + refresh**
 
@@ -299,18 +231,83 @@ El menú solo muestra las secciones permitidas por el rol; si se escribe a mano 
 ruta restringida, el router redirige a `/tienda`. Esto es solo UX: **el backend
 valida el rol en cada petición**.
 
-## Prueba de humo
+## Tests
 
-Con el backend en marcha:
+### 1. Prueba de humo (API)
+
+Comprueba rápidamente que la API responde y que las reglas de seguridad básicas
+siguen funcionando. No usa navegador: hace peticiones HTTP directas.
 
 ```bash
 python smoke_test.py
 ```
 
-**62 comprobaciones** que cubren: API pública, registro (y que nunca se devuelve la
+**62 comprobaciones**: API pública, registro (y que nunca se devuelve la
 contraseña), login y roles, **separación access/refresh**, **refresco con rotación y
 detección de reuso**, logout, **CORS**, endpoints protegidos (401), **RBAC** completo
-(403/404) y **aislamiento entre usuarios**. Usa `Authorization: Bearer`.
+(403/404) y **aislamiento entre usuarios**.
+
+### 2. Tests funcionales web (E2E con Playwright)
+
+**Qué son:** un test funcional comprueba que la aplicación hace lo que el usuario
+espera desde su interfaz. En E2E (*end-to-end*), Playwright abre un navegador real,
+pulsa botones, rellena formularios y verifica el resultado, igual que lo haría una
+persona.
+
+Cubren: acceso/registro, login inválido, catálogo y filtros, añadir al carrito,
+checkout, pedido visible, publicación de juego (staff), paneles de owner, control de
+acceso por rol, persistencia de sesión al recargar y logout.
+
+```bash
+pip install -r requirements-dev.txt
+python -m playwright install chromium
+
+# Local: con backend en :8000 y frontend en :5173
+pytest tests/functional -v
+```
+
+Contra producción (usa usuarios temporales; Render Free puede tardar en despertar):
+
+```bash
+E2E_BASE_URL=https://pabloostenero.github.io/pps-autenticacion/ \
+E2E_API_URL=https://pps-autenticacion.onrender.com \
+pytest tests/functional -v
+```
+
+Variables: `E2E_BASE_URL`, `E2E_API_URL`, `E2E_TIMEOUT_MS`.
+
+### 3. Tests de estrés y comprobaciones anti-DDoS
+
+**Qué son:** un test de estrés somete la aplicación a muchas peticiones concurrentes
+para medir latencia, errores y disponibilidad bajo carga. No busca "romper" la app,
+sino observar cómo se comporta cuando recibe más tráfico del normal.
+
+**Qué es DDoS:** *Distributed Denial of Service* es un ataque donde muchas máquinas
+envían tráfico masivo para agotar recursos (CPU, memoria, red o workers) y dejar el
+servicio inaccesible. En este proyecto no lanzamos un DDoS real; simulamos patrones
+abusivos pequeños y controlados para comprobar robustez.
+
+El script `tests/stress/stress_test.py` incluye:
+
+- **Carga de lectura**: ráfagas concurrentes a `GET /salud` y `GET /videojuegos`.
+- **Ráfaga de login inválido**: simula fuerza bruta/credential stuffing; se espera 401/4xx, nunca 5xx.
+- **Payload grande**: cuerpo excesivo; se espera rechazo controlado (4xx/413/422).
+- **Body inválido**: valida que Pydantic responde 422/4xx, no 500.
+- **Preflight CORS**: comprueba que las OPTIONS siguen respondiendo bajo carga.
+- **Recuperación**: tras la carga, `/salud` debe responder 200.
+
+```bash
+# Local
+python tests/stress/stress_test.py --profile local
+
+# Producción (requiere guardia explícita y usa carga conservadora)
+ALLOW_STRESS_PROD=1 python tests/stress/stress_test.py --profile prod
+```
+
+> **Nota:** la app no implementa rate limiting (429) por sí misma. Para producción
+> real se recomienda limitar tasa en el borde (WAF/CDN/nginx/slowapi) y alertas de
+> disponibilidad. Los tests reportan la ausencia de 429 como observación, no como fallo
+> del script.
 
 ## Notas de diseño
 

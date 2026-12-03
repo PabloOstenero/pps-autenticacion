@@ -309,6 +309,18 @@ ALLOW_STRESS_PROD=1 python tests/stress/stress_test.py --profile prod
 > disponibilidad. Los tests reportan la ausencia de 429 como observación, no como fallo
 > del script.
 
+### 4. Integración continua (GitHub Actions)
+
+El workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) ejecuta
+todos los tests en cada `push` a `main`, en cada pull request y a mano
+(`workflow_dispatch`). Todo corre dentro del runner, sin tocar producción:
+
+| Job | Qué hace |
+| --- | -------- |
+| **Backend** | Arranca la API con uvicorn y lanza `smoke_test.py` y el test de estrés en perfil `local` |
+| **Frontend** | `npm ci` + `npm run build` (valida que el frontend compila; no hay tests unitarios de Vue) |
+| **E2E** | Tras los dos anteriores, levanta la API y el frontend compilado (`vite preview`) y ejecuta `tests/functional` con Playwright en Chromium. Si algo falla, sube trazas y capturas como artefacto `e2e-results` |
+
 ## Notas de diseño
 
 - **Concurrencia:** el almacén usa un `threading.Lock` para evitar carreras entre

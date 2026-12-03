@@ -93,7 +93,7 @@ def crear_usuario(api: requests.Session, rol: str = "client") -> Creds:
         owner = api_post(api, "/auth/login", json={"username": "owner", "password": "owner1234"})
         if owner.status_code == 200:
             tok = owner.json()["access_token"]
-            p = api_post(api, f"/admin/usuarios/{username}/rol", json={"rol": rol}, token=tok)
+            p = api_post(api, f"/admin/usuarios/{creds.username}/rol", json={"rol": rol}, token=tok)
             if p.status_code == 200:
                 creds.rol = rol
     return creds

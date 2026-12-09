@@ -312,14 +312,17 @@ ALLOW_STRESS_PROD=1 python tests/stress/stress_test.py --profile prod
 ### 4. Integración continua (GitHub Actions)
 
 El workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) ejecuta
-todos los tests en cada `push` a `main`, en cada pull request y a mano
-(`workflow_dispatch`). Todo corre dentro del runner, sin tocar producción:
+todos los tests en cada `push` a `main`, en cada pull request, a mano
+(`workflow_dispatch`) y cada lunes de forma programada. Todo corre dentro del
+runner, sin tocar producción:
 
 | Job | Qué hace |
 | --- | -------- |
 | **Backend** | Arranca la API con uvicorn y lanza `smoke_test.py` y el test de estrés en perfil `local` |
 | **Frontend** | `npm ci` + `npm run build` (valida que el frontend compila; no hay tests unitarios de Vue) |
-| **E2E** | Tras los dos anteriores, levanta la API y el frontend compilado (`vite preview`) y ejecuta `tests/functional` con Playwright en Chromium. Si algo falla, sube trazas y capturas como artefacto `e2e-results` |
+| **Dependencias Python** | `pip-audit` sobre `requirements.txt` y `requirements-dev.txt` (incluye dependencias transitivas). Falla si hay alguna vulnerabilidad conocida y deja el informe en el resumen de la ejecución |
+| **Dependencias JavaScript** | `npm audit` sobre `frontend/package-lock.json` (falla con cualquier vulnerabilidad) y `npm audit signatures` para verificar firmas e integridad de los paquetes |
+| **E2E** | Tras Backend y Frontend, levanta la API y el frontend compilado (`vite preview`) y ejecuta `tests/functional` con Playwright en Chromium. Si algo falla, sube trazas y capturas como artefacto `e2e-results` |
 
 ## Notas de diseño
 

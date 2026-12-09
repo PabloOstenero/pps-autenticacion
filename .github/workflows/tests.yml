@@ -6,6 +6,14 @@
 #               no tiene tests unitarios de frontend; el build valida que compila).
 #   e2e      -> levanta backend + frontend compilado y ejecuta los tests
 #               funcionales de Playwright (tests/functional) en Chromium.
+#   deps-python -> análisis de dependencias Python con pip-audit (base de datos
+#                  de vulnerabilidades de PyPI / OSV).
+#   deps-js     -> análisis de dependencias JavaScript con npm audit (avisos de
+#                  GitHub) y verificación de firmas del registro npm.
+#
+# Los análisis de dependencias son jobs independientes (uno por lenguaje) y
+# también se ejecutan cada lunes: aparecen vulnerabilidades nuevas aunque el
+# código no cambie.
 #
 # Todo corre en local dentro del runner: no toca producción (Render / GitHub Pages).
 
@@ -16,6 +24,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1" # lunes 06:00 UTC
 
 permissions:
   contents: read
@@ -34,6 +44,65 @@ env:
   CORS_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
 
 jobs:
+  deps-python:
+    name: Dependencias Python (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Instalar pip-audit
+        run: pip install pip-audit
+
+      - name: Analizar requirements.txt y requirements-dev.txt
+        # Falla si alguna dependencia (directa o transitiva) tiene una
+        # vulnerabilidad conocida. --strict: falla también si no puede resolver alguna.
+        run: |
+          pip-audit -r requirements.txt -r requirements-dev.txt --strict --desc on \
+            --format markdown --output pip-audit.md || status=$?
+          # Sin vulnerabilidades pip-audit no genera el informe.
+          if [ ! -s pip-audit.md ]; then
+            if [ "${status:-0}" -eq 0 ]; then
+              echo "pip-audit: no se encontraron vulnerabilidades conocidas." > pip-audit.md
+            else
+              echo "pip-audit terminó con error (código $status); revisa el log del paso." > pip-audit.md
+            fi
+          fi
+          { echo "## Dependencias Python (pip-audit)"; cat pip-audit.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat pip-audit.md
+          exit ${status:-0}
+
+  deps-js:
+    name: Dependencias JavaScript (npm audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Analizar vulnerabilidades (npm audit)
+        # Falla con cualquier vulnerabilidad conocida (low o superior),
+        # incluidas las dependencias de desarrollo.
+        run: npm audit --audit-level=low
+
+      - name: Verificar firmas e integridad del registro
+        run: npm audit signatures
+
   backend:
     name: Backend (API + estrés)
     runs-on: ubuntu-latest

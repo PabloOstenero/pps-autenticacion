@@ -1,8 +1,8 @@
 # Dependencias DIRECTAS de la API (lo que se edita a mano).
 # requirements.txt se GENERA a partir de este fichero con versiones exactas
 # (incluidas las transitivas). Ver README > "Dependencias fijadas".
-fastapi>=0.115
+fastapi>=0.165.2
 uvicorn[standard]>=0.30
 pydantic>=2.7
 pyjwt>=2.8
-bcrypt>=4.1
+bcrypt>=5.1.0

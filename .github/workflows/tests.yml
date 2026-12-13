@@ -1,21 +1,25 @@
-# Integración continua: ejecuta los tests de backend, frontend y E2E.
+# Integración continua de Pixel Vault (FastAPI + Vue 3).
 #
-#   backend  -> arranca la API (FastAPI) y lanza smoke_test.py (62 comprobaciones)
-#               y el test de estrés/anti-DDoS en perfil local.
-#   frontend -> instala dependencias con npm ci y compila con Vite (el proyecto
-#               no tiene tests unitarios de frontend; el build valida que compila).
-#   e2e      -> levanta backend + frontend compilado y ejecuta los tests
-#               funcionales de Playwright (tests/functional) en Chromium.
-#   deps-python -> análisis de dependencias Python con pip-audit (base de datos
-#                  de vulnerabilidades de PyPI / OSV).
-#   deps-js     -> análisis de dependencias JavaScript con npm audit (avisos de
-#                  GitHub) y verificación de firmas del registro npm.
+#   lint           -> análisis estático del código Python con ruff (incluye reglas
+#                     de seguridad de Bandit).
+#   deps-python    -> vulnerabilidades en dependencias Python (pip-audit) sobre los
+#                     lockfiles con versiones exactas y hashes.
+#   deps-js        -> vulnerabilidades en dependencias JavaScript (npm audit) y
+#                     verificación de firmas del registro npm.
+#   backend        -> tests unitarios y de integración (pytest + TestClient) con
+#                     cobertura mínima del 90 %, en Python 3.12 y 3.13.
+#   frontend       -> tests unitarios (Vitest) con cobertura y build de Vite.
+#   smoke          -> tests de integración contra la API real en ejecución
+#                     (smoke_test.py: 62 comprobaciones de seguridad/RBAC).
+#   e2e            -> tests funcionales en navegador (Playwright + Chromium)
+#                     contra la API y el frontend compilado.
+#   stress         -> test de estrés / anti-DDoS con umbrales de latencia (p95)
+#                     y de errores; publica el informe.
 #
-# Los análisis de dependencias son jobs independientes (uno por lenguaje) y
-# también se ejecutan cada lunes: aparecen vulnerabilidades nuevas aunque el
-# código no cambie.
-#
+# Los análisis de dependencias también se ejecutan cada lunes: aparecen
+# vulnerabilidades nuevas aunque el código no cambie.
 # Todo corre en local dentro del runner: no toca producción (Render / GitHub Pages).
+# Las actions están fijadas por SHA de commit (Dependabot las mantiene al día).
 
 name: Tests
 
@@ -40,18 +44,37 @@ env:
   API_URL: http://127.0.0.1:8000
   FRONT_ORIGIN: http://127.0.0.1:5173
   # Clave fija SOLO para CI (los tokens mueren con el runner). No es un secreto.
-  SECRET_KEY: ci-only-insecure-key
+  SECRET_KEY: ci-only-insecure-key-0123456789abcdef
   CORS_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUTF8: "1"
 
 jobs:
+  lint:
+    name: Lint (ruff + reglas de seguridad)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Instalar ruff (versión fijada en requirements-dev.txt)
+        run: pip install "$(grep -oE '^ruff==[^ ]+' requirements-dev.txt)"
+
+      - name: Analizar código Python
+        run: ruff check . --output-format=github
+
   deps-python:
     name: Dependencias Python (pip-audit)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -60,21 +83,34 @@ jobs:
 
       - name: Analizar requirements.txt y requirements-dev.txt
         # Falla si alguna dependencia (directa o transitiva) tiene una
-        # vulnerabilidad conocida. --strict: falla también si no puede resolver alguna.
+        # vulnerabilidad conocida. --strict: falla también si no puede resolver
+        # alguna. --require-hashes: comprueba los hashes del lockfile.
         run: |
-          pip-audit -r requirements.txt -r requirements-dev.txt --strict --desc on \
-            --format markdown --output pip-audit.md || status=$?
-          # Sin vulnerabilidades pip-audit no genera el informe.
-          if [ ! -s pip-audit.md ]; then
+          mkdir -p reports
+          pip-audit -r requirements.txt -r requirements-dev.txt --strict --require-hashes --desc on \
+            --format markdown --output reports/pip-audit.md || status=$?
+          pip-audit -r requirements.txt -r requirements-dev.txt --require-hashes \
+            --format json --output reports/pip-audit.json || true
+          # Sin vulnerabilidades pip-audit no genera el informe Markdown.
+          if [ ! -s reports/pip-audit.md ]; then
             if [ "${status:-0}" -eq 0 ]; then
-              echo "pip-audit: no se encontraron vulnerabilidades conocidas." > pip-audit.md
+              echo "pip-audit: no se encontraron vulnerabilidades conocidas." > reports/pip-audit.md
             else
-              echo "pip-audit terminó con error (código $status); revisa el log del paso." > pip-audit.md
+              echo "pip-audit terminó con error (código $status); revisa el log del paso." > reports/pip-audit.md
             fi
           fi
-          { echo "## Dependencias Python (pip-audit)"; cat pip-audit.md; } >> "$GITHUB_STEP_SUMMARY"
-          cat pip-audit.md
+          { echo "## Dependencias Python (pip-audit)"; cat reports/pip-audit.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat reports/pip-audit.md
           exit ${status:-0}
+
+      - name: Guardar informe
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: informe-pip-audit
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 30
 
   deps-js:
     name: Dependencias JavaScript (npm audit)
@@ -84,76 +120,106 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Instalar dependencias
+      - name: Instalar dependencias (exactas, desde package-lock.json)
         run: npm ci
 
       - name: Analizar vulnerabilidades (npm audit)
         # Falla con cualquier vulnerabilidad conocida (low o superior),
         # incluidas las dependencias de desarrollo.
-        run: npm audit --audit-level=low
+        run: |
+          mkdir -p reports
+          npm audit --json > reports/npm-audit.json || true
+          npm audit --audit-level=low | tee reports/npm-audit.txt
+          {
+            echo "## Dependencias JavaScript (npm audit)"
+            echo '```'
+            cat reports/npm-audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verificar firmas e integridad del registro
-        run: npm audit signatures
+      - name: Verificar firmas y atestaciones del registro (dependencias de producción)
+        # Solo producción: es lo que llega al navegador del usuario. Alguna
+        # dependencia de desarrollo (cobertura de Vitest) publica atestaciones
+        # con una clave que el registro aún no expone y npm las rechaza.
+        run: npm audit signatures --omit=dev
+
+      - name: Guardar informe
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: informe-npm-audit
+          path: frontend/reports/
+          if-no-files-found: ignore
+          retention-days: 30
 
   backend:
-    name: Backend (API + estrés)
+    name: Backend · unitarios e integración (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
 
-      - name: Instalar dependencias
-        run: pip install -r requirements-dev.txt
+      - name: Instalar dependencias (versiones exactas con hashes)
+        run: pip install --require-hashes -r requirements-dev.txt
 
-      - name: Comprobar que el código compila
-        run: python -m compileall -q app tests smoke_test.py
+      - name: Tests unitarios e integración con cobertura
+        run: >
+          pytest tests/unit tests/integration -v
+          --cov=app --cov-branch
+          --cov-report=term-missing
+          --cov-report=xml:reports/coverage.xml
+          --cov-report=html:reports/htmlcov
+          --cov-fail-under=90
+          --junitxml=reports/junit-backend.xml
 
-      - name: Arrancar API
-        run: |
-          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
-          for i in $(seq 1 30); do
-            curl -fsS "$API_URL/salud" && exit 0
-            sleep 1
-          done
-          echo "La API no arrancó a tiempo"; cat uvicorn.log; exit 1
-
-      - name: Tests de la API (smoke_test.py)
-        run: python smoke_test.py
-
-      - name: Test de estrés / anti-DDoS (perfil local)
-        run: python tests/stress/stress_test.py --profile local --base-url "$API_URL" --origin "$FRONT_ORIGIN"
-
-      - name: Log de la API
+      - name: Resumen
         if: always()
-        run: cat uvicorn.log
+        run: |
+          python scripts/ci_resumen.py junit "Backend: unitarios e integración (Python ${{ matrix.python }})" reports/junit-backend.xml >> "$GITHUB_STEP_SUMMARY"
+          if [ -f .coverage ]; then
+            { echo "### Cobertura del backend"; coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Guardar informes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: informe-backend-py${{ matrix.python }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 14
 
   frontend:
-    name: Frontend (build)
+    name: Frontend · unitarios (Vitest) y build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -162,23 +228,78 @@ jobs:
       - name: Instalar dependencias
         run: npm ci
 
+      - name: Tests unitarios con cobertura
+        run: npm run test:coverage
+
+      - name: Resumen
+        if: always()
+        run: |
+          python3 ../scripts/ci_resumen.py junit "Frontend: tests unitarios (Vitest)" test-results/junit.xml >> "$GITHUB_STEP_SUMMARY"
+          if [ -f coverage/coverage-summary.json ]; then
+            python3 ../scripts/ci_resumen.py cobertura-js "Cobertura del frontend" coverage/coverage-summary.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Build
         run: npm run build
         env:
           VITE_API_URL: ${{ env.API_URL }}
 
+      - name: Guardar informes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: informe-frontend
+          path: |
+            frontend/coverage/
+            frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  smoke:
+    name: Integración contra la API en ejecución (smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar dependencias
+        run: pip install --require-hashes -r requirements.txt
+
+      - name: Arrancar API (uvicorn)
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
+          bash scripts/ci_esperar.sh "$API_URL/salud" 30 uvicorn.log
+
+      - name: Ejecutar smoke_test.py
+        run: |
+          python smoke_test.py | tee smoke.log
+          {
+            echo "## ✅ Integración contra la API en ejecución (smoke_test.py)"
+            echo "$(grep -c '^OK ' smoke.log) comprobaciones superadas."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log de la API
+        if: always()
+        run: cat uvicorn.log
+
   e2e:
-    name: Tests funcionales E2E (Playwright)
-    needs: [backend, frontend]
+    name: Funcionales E2E (Playwright)
+    needs: [backend, frontend, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       E2E_BASE_URL: http://127.0.0.1:5173/pps-autenticacion/
       E2E_API_URL: http://127.0.0.1:8000
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -186,14 +307,14 @@ jobs:
             requirements.txt
             requirements-dev.txt
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Instalar dependencias Python
-        run: pip install -r requirements-dev.txt
+        run: pip install --require-hashes -r requirements-dev.txt
 
       - name: Instalar Chromium para Playwright
         run: python -m playwright install --with-deps chromium
@@ -210,13 +331,8 @@ jobs:
         run: |
           nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
           (cd frontend && nohup npx vite preview --host 127.0.0.1 --port 5173 --strictPort > ../vite.log 2>&1 &)
-          for i in $(seq 1 30); do
-            if curl -fsS "$E2E_API_URL/salud" > /dev/null && curl -fsS "$E2E_BASE_URL" > /dev/null; then
-              echo "API y frontend listos"; exit 0
-            fi
-            sleep 1
-          done
-          echo "Los servicios no arrancaron a tiempo"; cat uvicorn.log vite.log; exit 1
+          bash scripts/ci_esperar.sh "$E2E_API_URL/salud" 30 uvicorn.log
+          bash scripts/ci_esperar.sh "$E2E_BASE_URL" 30 vite.log
 
       - name: Ejecutar tests funcionales
         run: >
@@ -225,17 +341,69 @@ jobs:
           --tracing retain-on-failure
           --screenshot only-on-failure
           --output test-results
-          --junitxml=test-results/junit.xml
+          --junitxml=test-results/junit-e2e.xml
+
+      - name: Resumen
+        if: always()
+        run: python scripts/ci_resumen.py junit "Funcionales E2E (Playwright + Chromium)" test-results/junit-e2e.xml >> "$GITHUB_STEP_SUMMARY"
 
       - name: Logs de los servidores
         if: always()
         run: cat uvicorn.log vite.log
 
-      - name: Subir resultados (trazas y capturas)
+      - name: Guardar resultados (junit, trazas y capturas)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-results
+          name: informe-e2e
           path: test-results/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
+
+  stress:
+    name: Rendimiento y estrés (anti-DDoS)
+    needs: [smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar dependencias
+        run: pip install --require-hashes -r requirements.txt
+
+      - name: Arrancar API (uvicorn)
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
+          bash scripts/ci_esperar.sh "$API_URL/salud" 30 uvicorn.log
+
+      - name: Test de estrés con umbrales (p95 y tasa de error)
+        run: >
+          python tests/stress/stress_test.py --profile local
+          --base-url "$API_URL" --origin "$FRONT_ORIGIN"
+          --max-p95-ms 1000 --max-error-rate 0.01
+          --report-json reports/stress.json
+          --report-md reports/stress.md
+
+      - name: Resumen
+        if: always()
+        run: |
+          if [ -f reports/stress.md ]; then cat reports/stress.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Log de la API
+        if: always()
+        run: cat uvicorn.log
+
+      - name: Guardar informe
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: informe-estres
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 30

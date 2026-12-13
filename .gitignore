@@ -5,3 +5,12 @@ __pycache__/
 .env
 .venv/
 venv/
+# Informes de tests y cobertura (se generan en CI)
+coverage/
+htmlcov/
+.coverage
+coverage.xml
+test-results/
+reports/
+.pytest_cache/
+.ruff_cache/

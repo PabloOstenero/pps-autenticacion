@@ -36,23 +36,35 @@ PPS-tienda-prueba/
 │   ├── index.html
 │   ├── package.json
 │   ├── vite.config.js
-│   └── src/
-│       ├── main.js          # arranque (Pinia + router)
-│       ├── api.js           # cliente HTTP con refresco automático de JWT
-│       ├── tokens.js        # almacenamiento de tokens
-│       ├── router.js        # rutas + guardas por rol
-│       ├── styles.css       # tema neón/synthwave
-│       ├── components/      # cabecera + menú hamburguesa
-│       └── views/           # una vista por "página"
+│   ├── vitest.config.js     # tests unitarios + umbrales de cobertura
+│   ├── src/
+│   │   ├── main.js          # arranque (Pinia + router)
+│   │   ├── api.js           # cliente HTTP con refresco automático de JWT
+│   │   ├── tokens.js        # almacenamiento de tokens
+│   │   ├── router.js        # rutas + guardas por rol
+│   │   ├── styles.css       # tema neón/synthwave
+│   │   ├── components/      # cabecera + menú hamburguesa
+│   │   └── views/           # una vista por "página"
+│   └── tests/unit/          # tests unitarios (Vitest)
 ├── tests/
+│   ├── conftest.py          # fixtures: TestClient y almacén limpio por test
+│   ├── unit/                # unitarios: seguridad, almacén y modelos
+│   ├── integration/         # integración de la API con TestClient
 │   ├── functional/          # E2E web con Playwright + pytest
 │   │   └── test_web_e2e.py
-│   └── stress/              # Estrés y comprobaciones anti-DDoS
+│   └── stress/              # Rendimiento, estrés y comprobaciones anti-DDoS
 │       └── stress_test.py
-├── requirements.txt
-├── requirements-dev.txt     # dependencias de test (pytest, playwright, requests)
+├── scripts/                 # utilidades de CI (resúmenes, espera de servicios)
+├── .github/
+│   ├── workflows/           # tests.yml (CI) y deploy-frontend.yml (Pages)
+│   └── dependabot.yml       # actualizaciones automáticas de dependencias
+├── requirements.in          # dependencias directas de la API
+├── requirements.txt         # lockfile generado (versiones exactas + hashes)
+├── requirements-dev.in      # dependencias de desarrollo y tests
+├── requirements-dev.txt     # lockfile generado (versiones exactas + hashes)
 ├── pytest.ini
-├── smoke_test.py            # 62 comprobaciones de la API
+├── ruff.toml                # análisis estático (incluye reglas de seguridad)
+├── smoke_test.py            # 62 comprobaciones contra la API en ejecución
 └── README.md
 ```
 
@@ -233,10 +245,48 @@ valida el rol en cada petición**.
 
 ## Tests
 
-### 1. Prueba de humo (API)
+| Tipo | Dónde | Herramienta | Cuántos |
+| ---- | ----- | ----------- | ------- |
+| Unitarios backend | `tests/unit/` | pytest | seguridad (bcrypt, JWT, RBAC), almacén y validación de modelos |
+| Integración backend | `tests/integration/` | pytest + `TestClient` de FastAPI | toda la API (auth, catálogo, carrito, pedidos, admin, CORS) sin levantar servidor |
+| Integración contra la API real | `smoke_test.py` | HTTP directo | 62 comprobaciones con la API arrancada |
+| Unitarios frontend | `frontend/tests/unit/` | Vitest + jsdom | cliente HTTP con refresco de JWT, tokens, stores, guardas del router y avisos |
+| Funcionales (E2E) | `tests/functional/` | Playwright + pytest | 11 flujos reales en Chromium |
+| Rendimiento y estrés | `tests/stress/stress_test.py` | script propio (concurrencia) | cargas de lectura, abusos y recuperación, con umbrales |
 
-Comprueba rápidamente que la API responde y que las reglas de seguridad básicas
-siguen funcionando. No usa navegador: hace peticiones HTTP directas.
+Cobertura actual: **100 %** del backend (líneas y ramas, mínimo exigido en CI: 90 %)
+y **~99 %** de la lógica del frontend (mínimos exigidos: 90 % líneas/funciones/sentencias, 85 % ramas).
+
+### 1. Unitarios e integración del backend (pytest)
+
+No necesitan servidor: los de integración usan el `TestClient` de FastAPI y cada
+test parte del almacén recién arrancado (fixtures en `tests/conftest.py`).
+
+```bash
+pip install -r requirements-dev.txt
+pytest tests/unit tests/integration --cov=app --cov-branch --cov-report=term-missing
+```
+
+Algunos casos destacados: tokens firmados con otra clave o con `alg: none`
+rechazados, el rol se lee del almacén y no del token, rotación y **detección de
+reuso** del refresh token, mismo mensaje de error para usuario inexistente y clave
+incorrecta, CORS solo para orígenes permitidos, aislamiento de carritos y pedidos
+entre usuarios y **compras concurrentes que no venden más stock del que hay**.
+
+### 2. Unitarios del frontend (Vitest)
+
+```bash
+cd frontend
+npm run test            # tests
+npm run test:coverage   # tests + cobertura (falla si baja de los mínimos)
+```
+
+Las vistas `.vue` se prueban de extremo a extremo con Playwright (apartado 4).
+
+### 3. Integración contra la API en ejecución (smoke)
+
+Comprueba con la API **arrancada de verdad** (uvicorn) que responde y que las reglas
+de seguridad siguen funcionando. No usa navegador: hace peticiones HTTP directas.
 
 ```bash
 python smoke_test.py
@@ -247,7 +297,7 @@ contraseña), login y roles, **separación access/refresh**, **refresco con rota
 detección de reuso**, logout, **CORS**, endpoints protegidos (401), **RBAC** completo
 (403/404) y **aislamiento entre usuarios**.
 
-### 2. Tests funcionales web (E2E con Playwright)
+### 4. Tests funcionales web (E2E con Playwright)
 
 **Qué son:** un test funcional comprueba que la aplicación hace lo que el usuario
 espera desde su interfaz. En E2E (*end-to-end*), Playwright abre un navegador real,
@@ -276,7 +326,7 @@ pytest tests/functional -v
 
 Variables: `E2E_BASE_URL`, `E2E_API_URL`, `E2E_TIMEOUT_MS`.
 
-### 3. Tests de estrés y comprobaciones anti-DDoS
+### 5. Tests de rendimiento, estrés y comprobaciones anti-DDoS
 
 **Qué son:** un test de estrés somete la aplicación a muchas peticiones concurrentes
 para medir latencia, errores y disponibilidad bajo carga. No busca "romper" la app,
@@ -296,9 +346,25 @@ El script `tests/stress/stress_test.py` incluye:
 - **Preflight CORS**: comprueba que las OPTIONS siguen respondiendo bajo carga.
 - **Recuperación**: tras la carga, `/salud` debe responder 200.
 
+**Criterios de aceptación** (si alguno falla, el script termina con código 1 y el job de CI falla):
+
+| Criterio | Local / CI | Producción |
+| -------- | ---------- | ---------- |
+| Respuestas 5xx en cualquier escenario | 0 | 0 |
+| Latencia p95 de las cargas de lectura | ≤ 1000 ms | ≤ 5000 ms |
+| Tasa de error de las cargas de lectura | ≤ 1 % | ≤ 5 % |
+| Abusos (login inválido, payload grande, body inválido) | rechazados con 4xx | rechazados con 4xx |
+| `/salud` tras la carga | 200 | 200 |
+
+Mide media, p50, p95, p99 y máximo por escenario, y puede guardar el informe en
+JSON y Markdown (en CI se publica en el resumen de la ejecución y como artefacto).
+
 ```bash
-# Local
-python tests/stress/stress_test.py --profile local
+# Local (con informes)
+python tests/stress/stress_test.py --profile local --report-json reports/stress.json --report-md reports/stress.md
+
+# Umbrales a medida
+python tests/stress/stress_test.py --profile local --max-p95-ms 500 --max-error-rate 0
 
 # Producción (requiere guardia explícita y usa carga conservadora)
 ALLOW_STRESS_PROD=1 python tests/stress/stress_test.py --profile prod
@@ -309,20 +375,74 @@ ALLOW_STRESS_PROD=1 python tests/stress/stress_test.py --profile prod
 > disponibilidad. Los tests reportan la ausencia de 429 como observación, no como fallo
 > del script.
 
-### 4. Integración continua (GitHub Actions)
+### 6. Análisis estático (ruff)
 
-El workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) ejecuta
-todos los tests en cada `push` a `main`, en cada pull request, a mano
-(`workflow_dispatch`) y cada lunes de forma programada. Todo corre dentro del
-runner, sin tocar producción:
+```bash
+ruff check .
+```
 
-| Job | Qué hace |
-| --- | -------- |
-| **Backend** | Arranca la API con uvicorn y lanza `smoke_test.py` y el test de estrés en perfil `local` |
-| **Frontend** | `npm ci` + `npm run build` (valida que el frontend compila; no hay tests unitarios de Vue) |
-| **Dependencias Python** | `pip-audit` sobre `requirements.txt` y `requirements-dev.txt` (incluye dependencias transitivas). Falla si hay alguna vulnerabilidad conocida y deja el informe en el resumen de la ejecución |
-| **Dependencias JavaScript** | `npm audit` sobre `frontend/package-lock.json` (falla con cualquier vulnerabilidad) y `npm audit signatures` para verificar firmas e integridad de los paquetes |
-| **E2E** | Tras Backend y Frontend, levanta la API y el frontend compilado (`vite preview`) y ejecuta `tests/functional` con Playwright en Chromium. Si algo falla, sube trazas y capturas como artefacto `e2e-results` |
+Configuración en `ruff.toml`: estilo, errores comunes (pyflakes, bugbear), orden de
+imports y **reglas de seguridad de Bandit** (`S`).
+
+## Integración continua (GitHub Actions)
+
+El workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) se ejecuta en
+cada `push` a `main`, en cada pull request, a mano (`workflow_dispatch`) y cada lunes
+de forma programada (para detectar vulnerabilidades nuevas aunque el código no
+cambie). Todo corre dentro del runner, sin tocar producción:
+
+```
+lint ─┐
+deps-python ─┐          (independientes: no bloquean ni dependen de los tests)
+deps-js ─────┘
+backend (Python 3.12 y 3.13) ─┐
+frontend ─────────────────────┼─► e2e
+smoke ────────────────────────┴─► stress
+```
+
+| Job | Qué hace | Informe |
+| --- | -------- | ------- |
+| **Lint** | `ruff check .` con anotaciones en el código | — |
+| **Dependencias Python** | `pip-audit` sobre los lockfiles (incluye dependencias transitivas y comprueba sus hashes). Falla con cualquier vulnerabilidad conocida | Resumen + artefacto `informe-pip-audit` (MD y JSON) |
+| **Dependencias JavaScript** | `npm audit` sobre `package-lock.json` (falla con cualquier vulnerabilidad, incluidas las de desarrollo) y `npm audit signatures` (firmas y atestaciones de las dependencias de producción) | Resumen + artefacto `informe-npm-audit` |
+| **Backend** | Tests unitarios e integración con cobertura mínima del 90 %, en una matriz Python 3.12 / 3.13 | Resumen con tabla de tests y cobertura + artefacto (JUnit, `coverage.xml`, HTML) |
+| **Frontend** | Tests de Vitest con cobertura mínima y build de Vite | Resumen + artefacto (JUnit, cobertura) |
+| **Smoke** | Arranca la API con uvicorn y ejecuta `smoke_test.py` | Resumen |
+| **E2E** | Levanta la API y el frontend compilado (`vite preview`) y ejecuta Playwright en Chromium | Resumen + artefacto con JUnit, trazas y capturas de los fallos |
+| **Estrés** | `stress_test.py` con umbrales de p95 y tasa de error | Resumen con la tabla de latencias + artefacto (JSON y MD) |
+
+Buenas prácticas aplicadas: permisos mínimos (`contents: read`), *actions* fijadas
+por SHA de commit, caché de pip y npm, `timeout-minutes` en cada job, cancelación de
+ejecuciones obsoletas (`concurrency`), resúmenes en la propia ejecución y artefactos
+descargables.
+
+El despliegue del frontend a GitHub Pages
+([`deploy-frontend.yml`](.github/workflows/deploy-frontend.yml)) **solo se lanza si
+el workflow de tests termina en verde** sobre `main`, y despliega exactamente ese commit.
+
+## Dependencias fijadas y actualizaciones
+
+| Lenguaje | Se edita | Lockfile (se genera) |
+| -------- | -------- | -------------------- |
+| Python (API) | `requirements.in` | `requirements.txt` |
+| Python (desarrollo y tests) | `requirements-dev.in` | `requirements-dev.txt` |
+| JavaScript | `frontend/package.json` | `frontend/package-lock.json` |
+
+Los lockfiles de Python tienen **versiones exactas y hash SHA-256** de cada paquete
+(también de las dependencias transitivas): `pip install -r requirements.txt` rechaza
+cualquier paquete alterado. Se generan con [uv](https://docs.astral.sh/uv/) en modo
+*universal* (válido para Linux, Windows y macOS) y solo con versiones publicadas hace
+al menos dos semanas (`--exclude-newer`), para no adoptar al momento una versión
+recién publicada que pudiera estar comprometida:
+
+```bash
+uv pip compile requirements.in --universal --python-version 3.11 --exclude-newer <fecha> --generate-hashes -o requirements.txt
+uv pip compile requirements-dev.in --universal --python-version 3.11 --exclude-newer <fecha> --generate-hashes -o requirements-dev.txt
+```
+
+[Dependabot](.github/dependabot.yml) revisa cada lunes las dependencias de pip, npm
+y las propias GitHub Actions, esperando 7 días antes de proponer una versión nueva, y
+abre pull requests que pasan por toda la CI antes de poder fusionarse.
 
 ## Notas de diseño
 

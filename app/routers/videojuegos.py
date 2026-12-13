@@ -9,8 +9,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
 from .. import store
-from ..security import SoloOwner, SoloStaff, UsuarioActual
 from ..models import ErrorResponse, Videojuego, VideojuegoCreate, VideojuegoUpdate
+from ..security import SoloOwner, SoloStaff
 
 router = APIRouter(prefix="/videojuegos", tags=["Videojuegos"])
 

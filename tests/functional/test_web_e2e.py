@@ -31,7 +31,6 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
-
 BASE_URL = os.getenv("E2E_BASE_URL", "http://localhost:5173/pps-autenticacion/").rstrip("/") + "/"
 API_URL = os.getenv("E2E_API_URL", "http://127.0.0.1:8000").rstrip("/")
 TIMEOUT = int(os.getenv("E2E_TIMEOUT_MS", "30000"))

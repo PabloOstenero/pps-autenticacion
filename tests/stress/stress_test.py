@@ -23,11 +23,23 @@ Opciones útiles:
     --concurrency 10
     --requests 100
     --timeout 15
+    --max-p95-ms 1000       umbral de latencia p95 de las cargas de lectura
+    --max-error-rate 0.01   proporción máxima de errores en las cargas de lectura
+    --report-json FICHERO   guarda las métricas en JSON (para CI / histórico)
+    --report-md FICHERO     guarda un resumen en Markdown (resumen de GitHub Actions)
+
+Criterios de aceptación (el script sale con código 1 si alguno falla):
+- Ninguna respuesta 5xx en ningún escenario.
+- Cargas de lectura: p95 <= --max-p95-ms y tasa de error <= --max-error-rate.
+- Abusos (login inválido, payload grande, body inválido) rechazados con 4xx.
+- El servicio sigue respondiendo 200 en /salud tras la carga.
+El rate limiting (429) se informa como observación, no hace fallar el script.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import statistics
@@ -38,7 +50,6 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
-
 PROFILES = {
     "local": {
         "base_url": "http://127.0.0.1:8000",
@@ -47,6 +58,8 @@ PROFILES = {
         "requests": 200,
         "timeout": 10,
         "burst": 60,
+        "max_p95_ms": 1000,
+        "max_error_rate": 0.01,
     },
     "prod": {
         "base_url": "https://pps-autenticacion.onrender.com",
@@ -55,6 +68,8 @@ PROFILES = {
         "requests": 40,
         "timeout": 30,
         "burst": 15,
+        "max_p95_ms": 5000,  # Render Free: red pública + cold start
+        "max_error_rate": 0.05,
     },
 }
 
@@ -112,6 +127,28 @@ class Summary:
             print("  ALERTA: se observaron respuestas 5xx")
         return len(self.server_errors) == 0
 
+    @property
+    def error_rate(self) -> float:
+        return len(self.errors) / len(self.results) if self.results else 0.0
+
+    def to_dict(self) -> dict:
+        vals = [r.elapsed_ms for r in self.results]
+        return {
+            "escenario": self.name,
+            "total": len(self.results),
+            "errores": len(self.errors),
+            "errores_5xx": len(self.server_errors),
+            "tasa_error": round(self.error_rate, 4),
+            "estados": {str(k): v for k, v in self.statuses.items()},
+            "latencia_ms": {
+                "media": round(statistics.mean(vals), 1) if vals else 0,
+                "p50": round(self.percentile(50), 1),
+                "p95": round(self.percentile(95), 1),
+                "p99": round(self.percentile(99), 1),
+                "max": round(max(vals), 1) if vals else 0,
+            },
+        }
+
 
 def do_request(base_url: str, method: str, path: str, *, body=None, headers=None, timeout=10, name="", ok_statuses=None):
     """Hace una petición HTTP y devuelve Result.
@@ -136,10 +173,8 @@ def do_request(base_url: str, method: str, path: str, *, body=None, headers=None
             return Result(ok=ok, status=resp.status, elapsed_ms=elapsed, name=name)
     except urllib.error.HTTPError as e:
         elapsed = (time.perf_counter() - t0) * 1000
-        try:
+        with contextlib.suppress(OSError):
             e.read()
-        except Exception:
-            pass
         ok = e.code in ok_statuses if ok_statuses is not None else False
         return Result(ok=ok, status=e.code, elapsed_ms=elapsed, error=str(e), name=name)
     except Exception as e:  # noqa: BLE001
@@ -184,6 +219,10 @@ def main():
     parser.add_argument("--requests", type=int)
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--burst", type=int)
+    parser.add_argument("--max-p95-ms", type=float, help="Umbral p95 (ms) de las cargas de lectura")
+    parser.add_argument("--max-error-rate", type=float, help="Tasa de error máxima (0-1) de las cargas de lectura")
+    parser.add_argument("--report-json", help="Fichero donde guardar las métricas en JSON")
+    parser.add_argument("--report-md", help="Fichero donde guardar el resumen en Markdown")
     args = parser.parse_args()
 
     cfg = PROFILES[args.profile].copy()
@@ -191,7 +230,7 @@ def main():
         cfg["base_url"] = args.base_url
     if args.origin:
         cfg["origin"] = args.origin
-    for k in ["concurrency", "requests", "timeout", "burst"]:
+    for k in ["concurrency", "requests", "timeout", "burst", "max_p95_ms", "max_error_rate"]:
         v = getattr(args, k)
         if v is not None:
             cfg[k] = v
@@ -287,9 +326,8 @@ def main():
 
     print("\n" + "=" * 60)
     print("RESUMEN")
-    ok = True
     for s in summaries:
-        ok = s.report() and ok
+        s.report()
 
     # Evaluaciones anti-DDoS / robustez
     print("\n== Evaluación anti-DDoS / robustez ==")
@@ -297,34 +335,82 @@ def main():
     big_payload = next(s for s in summaries if "payload grande" in s.name)
     invalid_body = next(s for s in summaries if "body inválido" in s.name)
 
-    checks = []
-    checks.append(("Sin 5xx en login inválido", len(login_bad.server_errors) == 0))
-    checks.append(("Login inválido responde 4xx/429 (no 2xx)", all(400 <= r.status < 500 for r in login_bad.results if r.status)))
-    checks.append(("Sin 5xx en payload grande", len(big_payload.server_errors) == 0))
-    checks.append(("Payload grande rechazado/controlado (4xx/429)", all(400 <= r.status < 500 for r in big_payload.results if r.status)))
-    checks.append(("Sin 5xx en body inválido", len(invalid_body.server_errors) == 0))
-    checks.append(("Servicio disponible tras carga", all(r.status == 200 for r in recovery)))
-    rate_limited = any(r.status == 429 for s in summaries for r in s.results)
-    checks.append(("Rate limiting 429 observado (recomendado, puede faltar)", rate_limited))
+    lecturas = summaries[:2]  # GET /salud y GET /videojuegos
+    max_p95, max_err = cfg["max_p95_ms"], cfg["max_error_rate"]
 
-    for name, passed in checks:
-        mark = "OK" if passed else "FALLO/OBS"
+    # (nombre, superado, bloqueante)
+    checks: list[tuple[str, bool, bool]] = []
+    checks.append(("Ninguna respuesta 5xx en ningún escenario", not any(s.server_errors for s in summaries), True))
+    for s in lecturas:
+        checks.append((f"{s.name}: p95 {s.percentile(95):.0f} ms <= {max_p95:.0f} ms", s.percentile(95) <= max_p95, True))
+        checks.append((f"{s.name}: tasa de error {s.error_rate:.2%} <= {max_err:.2%}", s.error_rate <= max_err, True))
+    checks.append(("Login inválido responde 4xx/429 (no 2xx)",
+                   all(400 <= r.status < 500 for r in login_bad.results if r.status), True))
+    checks.append(("Payload grande rechazado/controlado (4xx/429)",
+                   all(400 <= r.status < 500 for r in big_payload.results if r.status), True))
+    checks.append(("Body inválido rechazado (4xx)",
+                   all(400 <= r.status < 500 for r in invalid_body.results if r.status), True))
+    checks.append(("Servicio disponible tras la carga", all(r.status == 200 for r in recovery), True))
+    rate_limited = any(r.status == 429 for s in summaries for r in s.results)
+    checks.append(("Rate limiting 429 observado (recomendado; observación, no bloquea)", rate_limited, False))
+
+    for name, passed, bloqueante in checks:
+        mark = "OK" if passed else ("FALLO" if bloqueante else "OBS")
         print(f" [{mark}] {name}")
 
     if not rate_limited:
         print("\nNota: no se observó HTTP 429. La app no implementa rate limiting explícito;")
         print("para producción se recomienda añadir limitación de tasa (p. ej. slowapi/nginx/WAF/CDN).")
 
-    if any(500 <= r.status < 600 for s in summaries for r in s.results):
-        print("\nRESULTADO: FALLO - se detectaron errores 5xx bajo carga.")
+    fallos = [name for name, passed, bloqueante in checks if bloqueante and not passed]
+    _escribir_informes(args, cfg, summaries, checks, fallos)
+
+    if fallos:
+        print(f"\nRESULTADO: FALLO - {len(fallos)} criterio(s) no superado(s): {fallos}")
         raise SystemExit(1)
 
-    if not all(r.status == 200 for r in recovery):
-        print("\nRESULTADO: FALLO - el servicio no se recuperó tras la carga.")
-        raise SystemExit(1)
+    print("\nRESULTADO: OK - todos los criterios de aceptación superados.")
 
-    print("\nRESULTADO: OK - sin 5xx y el servicio respondió tras la carga.")
-    print("Revisa p95/p99 y 429 según el entorno; en producción usa cargas conservadoras.")
+
+def _escribir_informes(args, cfg: dict, summaries: list[Summary], checks, fallos: list[str]) -> None:
+    datos = {
+        "perfil": args.profile,
+        "base_url": cfg["base_url"],
+        "configuracion": {k: cfg[k] for k in ("concurrency", "requests", "burst", "timeout", "max_p95_ms", "max_error_rate")},
+        "resultado": "FALLO" if fallos else "OK",
+        "criterios": [{"criterio": n, "superado": p, "bloqueante": b} for n, p, b in checks],
+        "escenarios": [s.to_dict() for s in summaries],
+    }
+    if args.report_json:
+        os.makedirs(os.path.dirname(args.report_json) or ".", exist_ok=True)
+        with open(args.report_json, "w", encoding="utf-8") as f:
+            json.dump(datos, f, ensure_ascii=False, indent=2)
+
+    if args.report_md:
+        icono = "✅" if not fallos else "❌"
+        lineas = [
+            f"## {icono} Test de estrés / anti-DDoS ({args.profile})",
+            "",
+            f"Concurrencia **{cfg['concurrency']}**, **{cfg['requests']}** peticiones por carga de lectura, "
+            f"ráfagas de **{cfg['burst']}**. Umbrales: p95 ≤ **{cfg['max_p95_ms']:.0f} ms**, "
+            f"errores ≤ **{cfg['max_error_rate']:.0%}**.",
+            "",
+            "| Escenario | Peticiones | Errores | 5xx | p50 ms | p95 ms | p99 ms | Máx ms |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for s in datos["escenarios"]:
+            lat = s["latencia_ms"]
+            lineas.append(
+                f"| {s['escenario']} | {s['total']} | {s['errores']} | {s['errores_5xx']} | "
+                f"{lat['p50']} | {lat['p95']} | {lat['p99']} | {lat['max']} |"
+            )
+        lineas += ["", "| Criterio | Resultado |", "| --- | --- |"]
+        for c in datos["criterios"]:
+            res = "✅" if c["superado"] else ("❌" if c["bloqueante"] else "⚠️ observación")
+            lineas.append(f"| {c['criterio']} | {res} |")
+        os.makedirs(os.path.dirname(args.report_md) or ".", exist_ok=True)
+        with open(args.report_md, "w", encoding="utf-8") as f:
+            f.write("\n".join(lineas) + "\n")
 
 
 if __name__ == "__main__":

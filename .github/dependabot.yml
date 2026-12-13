@@ -1,0 +1,38 @@
+# Dependabot: abre pull requests cuando hay versiones nuevas o parches de
+# seguridad de las dependencias. Cada PR pasa por la CI (tests + auditorías)
+# antes de poder fusionarse.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7 # no proponer versiones con menos de una semana
+    groups:
+      python:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps(python)"
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      javascript:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps(js)"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps(actions)"

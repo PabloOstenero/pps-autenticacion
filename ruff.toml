@@ -1,0 +1,25 @@
+# Análisis estático del código Python (se ejecuta en CI con `ruff check .`).
+target-version = "py311"
+line-length = 160
+extend-exclude = ["frontend"]
+
+[lint]
+select = [
+    "E", "W",  # estilo PEP 8
+    "F",       # errores (pyflakes): nombres sin definir, imports sin usar...
+    "B",       # bugbear: patrones propensos a errores
+    "S",       # bandit: problemas de seguridad
+    "I",       # orden de imports
+]
+ignore = [
+    "B008",  # Depends()/Query() en argumentos por defecto: es el patrón de FastAPI
+]
+
+[lint.per-file-ignores]
+# En tests son normales los assert y las contraseñas de prueba.
+"tests/**" = ["S101", "S105", "S106", "S107", "S311"]
+"smoke_test.py" = ["S105", "S106", "S310"]
+# El script de estrés hace peticiones HTTP a URLs configurables a propósito.
+"tests/stress/**" = ["S310"]
+# Credenciales de los usuarios de demostración (documentadas en el README).
+"app/main.py" = ["S105", "S106"]
